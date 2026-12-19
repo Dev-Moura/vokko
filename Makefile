@@ -1,6 +1,6 @@
 GO ?= go
 
-.PHONY: server-fmt server-test server-run
+.PHONY: server-fmt server-test server-run server-migrate
 
 server-fmt:
 	cd server && $(GO) fmt ./...
@@ -10,3 +10,7 @@ server-test:
 
 server-run:
 	cd server && $(GO) run ./cmd/server
+
+
+server-migrate:
+	cd server && $(GO) run ./cmd/migrate

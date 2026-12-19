@@ -1,0 +1,6 @@
+BEGIN;
+DROP TABLE IF EXISTS audit_events;
+DROP TABLE IF EXISTS invites;
+DROP TABLE IF EXISTS join_requests;
+DROP TABLE IF EXISTS sessions;
+COMMIT;
