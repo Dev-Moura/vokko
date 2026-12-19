@@ -4,15 +4,18 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Dev-Moura/vokko/server/internal/auth"
 	"github.com/Dev-Moura/vokko/server/internal/config"
 	"github.com/Dev-Moura/vokko/server/internal/store"
+	"github.com/Dev-Moura/vokko/server/internal/voice"
 	"github.com/google/uuid"
 )
 
@@ -26,22 +29,30 @@ var (
 	ErrInviteInvalid      = errors.New("invite invalid")
 )
 
+type voiceCredential struct {
+	SessionID uuid.UUID
+	ExpiresAt time.Time
+}
+
 type Service struct {
-	cfg    config.Config
-	store  *store.Store
-	tokens *auth.TokenManager
+	cfg     config.Config
+	store   *store.Store
+	tokens  *auth.TokenManager
+	voiceMu sync.Mutex
+	voice   map[string]voiceCredential
 }
 
 func New(cfg config.Config, st *store.Store) *Service {
-	return &Service{cfg: cfg, store: st, tokens: auth.NewTokenManager(cfg.JWTSecret)}
+	return &Service{cfg: cfg, store: st, tokens: auth.NewTokenManager(cfg.JWTSecret), voice: map[string]voiceCredential{}}
 }
 
 type HostAuthResult struct {
-	SessionToken string    `json:"session_token"`
-	SessionID    uuid.UUID `json:"session_id"`
-	Role         string    `json:"role"`
-	ExpiresAt    time.Time `json:"expires_at"`
-	Room         RoomInfo  `json:"room"`
+	SessionToken string     `json:"session_token"`
+	SessionID    uuid.UUID  `json:"session_id"`
+	Role         string     `json:"role"`
+	ExpiresAt    time.Time  `json:"expires_at"`
+	Room         RoomInfo   `json:"room"`
+	Voice        *VoiceInfo `json:"voice,omitempty"`
 }
 
 type RoomInfo struct {
@@ -100,7 +111,13 @@ func (s *Service) AuthenticateHost(ctx context.Context, roomName, hostPassword, 
 		return HostAuthResult{}, err
 	}
 	_ = s.store.InsertAudit(ctx, "host.login", &sessionID, nil, []byte(`{}`))
-	return HostAuthResult{SessionToken: token, SessionID: sessionID, Role: string(auth.RoleHost), ExpiresAt: exp, Room: RoomInfo{Name: s.cfg.RoomName, MaxParticipants: s.cfg.MaxParticipants}}, nil
+	res := HostAuthResult{SessionToken: token, SessionID: sessionID, Role: string(auth.RoleHost), ExpiresAt: exp, Room: RoomInfo{Name: s.cfg.RoomName, MaxParticipants: s.cfg.MaxParticipants}}
+	voiceToken, err := s.IssueVoiceToken(sessionID, exp)
+	if err != nil {
+		return HostAuthResult{}, err
+	}
+	res.Voice = newVoiceInfo(s.cfg, voiceToken, exp)
+	return res, nil
 }
 
 func (s *Service) Join(ctx context.Context, roomName, roomPassword, displayName, inviteCode, clientVersion string) (JoinResult, error) {
@@ -169,39 +186,47 @@ func (s *Service) Join(ctx context.Context, roomName, roomPassword, displayName,
 	_ = s.store.InsertAudit(ctx, "join.requested", &sessionID, nil, []byte(`{}`))
 	res := JoinResult{JoinRequestID: jrID, SessionToken: token, SessionID: sessionID, Role: string(role), Status: map[bool]string{true: "approved", false: "pending"}[preapproved], ExpiresAt: exp}
 	if preapproved {
-		voiceToken, _ := randomToken(24)
-		res.Voice = &VoiceInfo{UDPPort: s.cfg.VoiceUDPPort, Token: voiceToken, TokenExpiresAt: exp.UTC().Format(time.RFC3339), Codec: "opus", SampleRateHz: 48000, Channels: 1, FrameMS: 20}
+		voiceToken, err := s.IssueVoiceToken(sessionID, exp)
+		if err != nil {
+			return JoinResult{}, err
+		}
+		res.Voice = newVoiceInfo(s.cfg, voiceToken, exp)
 	}
 	return res, nil
 }
 
-func (s *Service) Approve(ctx context.Context, hostSessionID, requestID uuid.UUID) (store.JoinRequest, error) {
+func (s *Service) Approve(ctx context.Context, hostSessionID, requestID uuid.UUID) (store.JoinRequest, *VoiceInfo, error) {
 	jr, err := s.store.GetJoinRequest(ctx, requestID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return store.JoinRequest{}, ErrNotFound
+			return store.JoinRequest{}, nil, ErrNotFound
 		}
-		return store.JoinRequest{}, err
+		return store.JoinRequest{}, nil, err
 	}
 	if jr.Status != "pending" {
-		return store.JoinRequest{}, fmt.Errorf("request not pending")
+		return store.JoinRequest{}, nil, fmt.Errorf("request not pending")
 	}
 	count, err := s.store.CountActiveParticipants(ctx, s.cfg.RoomName)
 	if err != nil {
-		return store.JoinRequest{}, err
+		return store.JoinRequest{}, nil, err
 	}
 	if count >= s.cfg.MaxParticipants {
-		return store.JoinRequest{}, ErrRoomFull
+		return store.JoinRequest{}, nil, ErrRoomFull
 	}
 	if err := s.store.ApproveJoinRequest(ctx, requestID, hostSessionID); err != nil {
-		return store.JoinRequest{}, err
+		return store.JoinRequest{}, nil, err
 	}
 	if err := s.store.SetSessionRoleStatus(ctx, jr.SessionID, string(auth.RoleParticipant), "active"); err != nil {
-		return store.JoinRequest{}, err
+		return store.JoinRequest{}, nil, err
 	}
 	_ = s.store.InsertAudit(ctx, "join.approved", &hostSessionID, &jr.SessionID, []byte(`{}`))
 	jr.Status = "approved"
-	return jr, nil
+	exp := time.Now().UTC().Add(s.tokens.TTL(auth.RoleParticipant))
+	voiceToken, err := s.IssueVoiceToken(jr.SessionID, exp)
+	if err != nil {
+		return store.JoinRequest{}, nil, err
+	}
+	return jr, newVoiceInfo(s.cfg, voiceToken, exp), nil
 }
 
 func (s *Service) Deny(ctx context.Context, hostSessionID, requestID uuid.UUID) (store.JoinRequest, error) {
@@ -259,6 +284,52 @@ func (s *Service) Tokens() *auth.TokenManager { return s.tokens }
 func (s *Service) Config() config.Config      { return s.cfg }
 func (s *Service) Store() *store.Store        { return s.store }
 
+func (s *Service) IssueVoiceToken(sessionID uuid.UUID, exp time.Time) (string, error) {
+	tok, err := randomToken(24)
+	if err != nil {
+		return "", err
+	}
+	s.voiceMu.Lock()
+	defer s.voiceMu.Unlock()
+	s.voice[tok] = voiceCredential{SessionID: sessionID, ExpiresAt: exp}
+	return tok, nil
+}
+
+func (s *Service) ValidateVoiceToken(token string, sessionID uuid.UUID) bool {
+	s.voiceMu.Lock()
+	defer s.voiceMu.Unlock()
+	cred, ok := s.voice[token]
+	if !ok {
+		return false
+	}
+	if time.Now().After(cred.ExpiresAt) || cred.SessionID != sessionID {
+		delete(s.voice, token)
+		return false
+	}
+	return true
+}
+
+func (s *Service) AuthorizeVoice(ctx context.Context, sessionID uuid.UUID, token string) (voice.Session, error) {
+	if !s.ValidateVoiceToken(token, sessionID) {
+		return voice.Session{}, ErrUnauthorized
+	}
+	var roomName, displayName, role, status string
+	err := s.store.DB().QueryRowContext(ctx, `SELECT room_name, display_name, role, status FROM sessions WHERE session_id=$1 AND revoked_at IS NULL AND expires_at > NOW()`, sessionID).Scan(&roomName, &displayName, &role, &status)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return voice.Session{}, ErrUnauthorized
+		}
+		return voice.Session{}, err
+	}
+	if status != "active" || (role != string(auth.RoleHost) && role != string(auth.RoleParticipant)) {
+		return voice.Session{}, ErrUnauthorized
+	}
+	return voice.Session{SessionID: sessionID, RoomName: roomName, DisplayName: displayName, Role: role}, nil
+}
+
+func newVoiceInfo(cfg config.Config, token string, exp time.Time) *VoiceInfo {
+	return &VoiceInfo{UDPPort: cfg.VoiceUDPPort, Token: token, TokenExpiresAt: exp.UTC().Format(time.RFC3339), Codec: "opus", SampleRateHz: 48000, Channels: 1, FrameMS: 20}
+}
 func hashInvite(code string) string {
 	code = strings.TrimSpace(strings.TrimPrefix(strings.ToUpper(code), "INV-"))
 	sum := sha256.Sum256([]byte(code))

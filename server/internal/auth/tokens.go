@@ -65,6 +65,13 @@ func (m *TokenManager) Issue(sessionID uuid.UUID, roomName, displayName string, 
 	return signed, exp, nil
 }
 
+func (m *TokenManager) TTL(role Role) time.Duration {
+	if ttl, ok := m.ttl[role]; ok {
+		return ttl
+	}
+	return 0
+}
+
 func (m *TokenManager) Parse(tokenString string) (*Claims, error) {
 	token, err := jwt.ParseWithClaims(tokenString, &Claims{}, func(t *jwt.Token) (any, error) {
 		if t.Method != jwt.SigningMethodHS256 {
