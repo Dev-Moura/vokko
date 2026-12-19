@@ -11,6 +11,7 @@ type Config struct {
 	RoomName        string
 	RoomPassword    string
 	HostPassword    string
+	JWTSecret       string
 	DatabaseURL     string
 	ListenAddr      string
 	VoiceUDPPort    int
@@ -25,6 +26,7 @@ func Load() (Config, error) {
 		RoomName:        os.Getenv("ROOM_NAME"),
 		RoomPassword:    os.Getenv("ROOM_PASSWORD"),
 		HostPassword:    os.Getenv("HOST_PASSWORD"),
+		JWTSecret:       os.Getenv("JWT_SECRET"),
 		DatabaseURL:     os.Getenv("DATABASE_URL"),
 		ListenAddr:      envOr("LISTEN_ADDR", "0.0.0.0:8443"),
 		VoiceUDPPort:    envInt("VOICE_UDP_PORT", 8444),
@@ -52,6 +54,12 @@ func (c Config) validate() error {
 	}
 	if c.RoomPassword != "" && c.HostPassword != "" && c.RoomPassword == c.HostPassword {
 		errs = append(errs, errors.New("ROOM_PASSWORD e HOST_PASSWORD devem ser diferentes"))
+	}
+	if c.JWTSecret == "" {
+		errs = append(errs, errors.New("JWT_SECRET é obrigatório"))
+	}
+	if len(c.JWTSecret) < 32 {
+		errs = append(errs, errors.New("JWT_SECRET deve ter pelo menos 32 caracteres"))
 	}
 	if c.DatabaseURL == "" {
 		errs = append(errs, errors.New("DATABASE_URL é obrigatório"))
