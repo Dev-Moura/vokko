@@ -1,6 +1,6 @@
-# Sala
+# Vokko
 
-Aplicativo de voz self-hosted para pequenas equipes (alternativa leve a TeamSpeak/Discord), com foco em simplicidade, baixa latência e controle do próprio servidor.
+Vokko — aplicativo de voz self-hosted para pequenas equipes (alternativa leve a TeamSpeak/Discord), com foco em simplicidade, baixa latência e controle do próprio servidor.
 
 > Status: **Fase 0 (planejamento/contratos)**. MVP em implementação incremental (prazo alvo: 2 semanas).
 

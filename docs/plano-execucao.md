@@ -1,4 +1,4 @@
-# Plano de Execução — MVP Sala de Voz
+# Plano de Execução — MVP Vokko
 
 - **Período:** 2 semanas (10 dias úteis)
 - **Data base:** 2026-12-19
