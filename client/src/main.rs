@@ -1,8 +1,12 @@
 use gtk4::prelude::*;
-use gtk4::{Application, ApplicationWindow, Box as GtkBox, Button, Entry, Label, Orientation, PasswordEntry};
+use gtk4::{
+    Application, ApplicationWindow, Box as GtkBox, Button, Entry, Label, Orientation, PasswordEntry,
+};
 
 fn main() {
-    let app = Application::builder().application_id("com.vokko.client").build();
+    let app = Application::builder()
+        .application_id("com.vokko.client")
+        .build();
     app.connect_activate(build_ui);
     app.run();
 }
@@ -26,10 +30,15 @@ fn build_ui(app: &Application) {
     let subtitle = Label::new(Some("Sala de voz self-hosted (MVP em desenvolvimento)"));
     subtitle.add_css_class("dim-label");
 
-    let server = Entry::builder().placeholder_text("Servidor (https://host:8443)").build();
+    let server = Entry::builder()
+        .placeholder_text("Servidor (https://host:8443)")
+        .build();
     let room = Entry::builder().placeholder_text("Nome da sala").build();
     let name = Entry::builder().placeholder_text("Seu nome").build();
-    let password = PasswordEntry::builder().placeholder_text("Senha da sala/host").show_peek_icon(true).build();
+    let password = PasswordEntry::builder()
+        .placeholder_text("Senha da sala/host")
+        .show_peek_icon(true)
+        .build();
 
     let status = Label::new(Some("Pronto para conectar."));
     status.set_xalign(0.0);
@@ -37,7 +46,8 @@ fn build_ui(app: &Application) {
     let connect = Button::with_label("Conectar (placeholder)");
     let status_clone = status.clone();
     connect.connect_clicked(move |_| {
-        status_clone.set_text("UI bootstrap criada. Integração de rede/voz entra nos próximos PRs.");
+        status_clone
+            .set_text("UI bootstrap criada. Integração de rede/voz entra nos próximos PRs.");
     });
 
     root.append(&title);
