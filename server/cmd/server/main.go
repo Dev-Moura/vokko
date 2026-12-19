@@ -12,7 +12,9 @@ import (
 
 	"github.com/Dev-Moura/vokko/server/internal/config"
 	"github.com/Dev-Moura/vokko/server/internal/httpapi"
+	"github.com/Dev-Moura/vokko/server/internal/room"
 	"github.com/Dev-Moura/vokko/server/internal/store"
+	"github.com/Dev-Moura/vokko/server/internal/ws"
 )
 
 func main() {
@@ -41,7 +43,9 @@ func run(logger *slog.Logger) error {
 	}
 	defer db.Close()
 
-	api := httpapi.New(logger, db)
+	roomSvc := room.New(cfg, db)
+	hub := ws.NewHub(logger)
+	api := httpapi.New(logger, db, roomSvc, hub)
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
 		Handler:           api.Routes(),
