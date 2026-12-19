@@ -148,12 +148,16 @@ func (a *API) handleApprove(w http.ResponseWriter, r *http.Request, claims *auth
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "ID inválido.")
 		return
 	}
-	jr, err := a.room.Approve(r.Context(), hostID, reqID)
+	jr, voiceInfo, err := a.room.Approve(r.Context(), hostID, reqID)
 	if err != nil {
 		a.writeDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"join_request_id": jr.JoinRequestID, "status": jr.Status, "participant_session_id": jr.SessionID})
+	if a.hub != nil {
+		a.hub.SendTo(jr.SessionID, ws.Event{V: 1, Type: "join.approved", EventID: uuid.NewString(), TS: time.Now().UTC().Format(time.RFC3339), Payload: map[string]any{"join_request_id": jr.JoinRequestID, "status": jr.Status, "voice": voiceInfo}})
+		a.hub.Broadcast(ws.Event{V: 1, Type: "participant.joined", EventID: uuid.NewString(), TS: time.Now().UTC().Format(time.RFC3339), Payload: map[string]any{"session_id": jr.SessionID, "display_name": jr.DisplayName, "role": "participant"}})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"join_request_id": jr.JoinRequestID, "status": jr.Status, "participant_session_id": jr.SessionID, "voice": voiceInfo})
 }
 
 func (a *API) handleDeny(w http.ResponseWriter, r *http.Request, claims *auth.Claims) {

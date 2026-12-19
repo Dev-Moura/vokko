@@ -14,6 +14,7 @@ import (
 	"github.com/Dev-Moura/vokko/server/internal/httpapi"
 	"github.com/Dev-Moura/vokko/server/internal/room"
 	"github.com/Dev-Moura/vokko/server/internal/store"
+	"github.com/Dev-Moura/vokko/server/internal/voice"
 	"github.com/Dev-Moura/vokko/server/internal/ws"
 )
 
@@ -46,6 +47,10 @@ func run(logger *slog.Logger) error {
 	roomSvc := room.New(cfg, db)
 	hub := ws.NewHub(logger)
 	api := httpapi.New(logger, db, roomSvc, hub)
+	voiceSvc, err := voice.NewServer(logger, voice.Config{Port: cfg.VoiceUDPPort, CertFile: cfg.TLSCertFile, KeyFile: cfg.TLSKeyFile, MaxParticipants: cfg.MaxParticipants}, roomSvc)
+	if err != nil {
+		return err
+	}
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
 		Handler:           api.Routes(),
@@ -55,7 +60,7 @@ func run(logger *slog.Logger) error {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
 	go func() {
 		logger.Info("servidor iniciando",
 			"addr", cfg.ListenAddr,
@@ -65,24 +70,33 @@ func run(logger *slog.Logger) error {
 		)
 		errCh <- srv.ListenAndServeTLS(cfg.TLSCertFile, cfg.TLSKeyFile)
 	}()
+	go func() {
+		errCh <- voiceSvc.ListenAndServe()
+	}()
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 
+	var runErr error
 	select {
 	case sig := <-stop:
 		logger.Info("sinal recebido, encerrando", "signal", sig.String())
 	case err := <-errCh:
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			return err
+		if err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, voice.ErrServerClosed) {
+			runErr = err
 		}
-		return nil
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
 		return err
+	}
+	if err := voiceSvc.Close(); err != nil {
+		return err
+	}
+	if runErr != nil {
+		return runErr
 	}
 	logger.Info("servidor encerrado")
 	return nil
