@@ -1,0 +1,9 @@
+[package]
+name = "vokko-client"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Vokko GTK4 desktop client"
+
+[dependencies]
+gtk4 = { version = "0.10", package = "gtk4" }
