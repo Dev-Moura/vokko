@@ -6,7 +6,7 @@ use gtk4::{
     Application, ApplicationWindow, Box as GtkBox, Button, CheckButton, Entry, Label, Orientation,
     PasswordEntry,
 };
-use vokko_client::{ApiClient, ClientConfig, WsClient};
+use vokko_client::{ApiClient, ClientConfig, ClientError, WsClient};
 
 fn main() {
     let app = Application::builder()
@@ -49,7 +49,7 @@ fn build_ui(app: &Application) {
         .build();
     let name = Entry::builder().placeholder_text("Seu nome").build();
     let password = PasswordEntry::builder().show_peek_icon(true).build();
-    password.set_placeholder_text("Senha da sala");
+    password.set_placeholder_text(Some("Senha da sala"));
     let host_mode = CheckButton::with_label("Entrar como host (usa senha do host)");
     let invite = Entry::builder()
         .placeholder_text("Convite (opcional)")
@@ -64,13 +64,19 @@ fn build_ui(app: &Application) {
     let status_clone = status.clone();
     let connect_clone = connect.clone();
     let session_clone = session.clone();
+    let server_ui = server.clone();
+    let room_ui = room.clone();
+    let name_ui = name.clone();
+    let password_ui = password.clone();
+    let invite_ui = invite.clone();
+    let host_mode_ui = host_mode.clone();
     connect.connect_clicked(move |_| {
-        let server = server.text().to_string();
-        let room = room.text().to_string();
-        let name = name.text().to_string();
-        let password = password.text().to_string();
-        let invite = invite.text().to_string();
-        let is_host = host_mode.is_active();
+        let server = server_ui.text().to_string();
+        let room = room_ui.text().to_string();
+        let name = name_ui.text().to_string();
+        let password = password_ui.text().to_string();
+        let invite = invite_ui.text().to_string();
+        let is_host = host_mode_ui.is_active();
 
         status_clone.set_label("Conectando...");
         connect_clone.set_sensitive(false);
@@ -79,7 +85,7 @@ fn build_ui(app: &Application) {
         let session_ui = session_clone.clone();
 
         gtk4::glib::spawn_future_local(async move {
-            let result = async {
+            let result: Result<(Option<WsClient>, String), ClientError> = async {
                 let cfg = ClientConfig::new(server.trim());
                 let api = ApiClient::new(&cfg)?;
                 if is_host {
