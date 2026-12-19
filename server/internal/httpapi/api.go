@@ -12,6 +12,7 @@ import (
 	"github.com/Dev-Moura/vokko/server/internal/auth"
 	"github.com/Dev-Moura/vokko/server/internal/room"
 	"github.com/Dev-Moura/vokko/server/internal/store"
+	"github.com/Dev-Moura/vokko/server/internal/ws"
 	"github.com/google/uuid"
 )
 
@@ -23,10 +24,11 @@ type API struct {
 	log   *slog.Logger
 	ready ReadinessChecker
 	room  *room.Service
+	hub   *ws.Hub
 }
 
-func New(log *slog.Logger, ready ReadinessChecker, roomSvc *room.Service) *API {
-	return &API{log: log, ready: ready, room: roomSvc}
+func New(log *slog.Logger, ready ReadinessChecker, roomSvc *room.Service, hub *ws.Hub) *API {
+	return &API{log: log, ready: ready, room: roomSvc, hub: hub}
 }
 
 func (a *API) Routes() http.Handler {
@@ -41,6 +43,7 @@ func (a *API) Routes() http.Handler {
 	mux.HandleFunc("POST /api/v1/room/requests/{id}/deny", a.auth(a.handleDeny, auth.RoleHost))
 	mux.HandleFunc("POST /api/v1/room/invites", a.auth(a.handleCreateInvite, auth.RoleHost))
 	mux.HandleFunc("GET /api/v1/room", a.auth(a.handleRoomState, auth.RoleHost, auth.RoleParticipant, auth.RolePending))
+	mux.HandleFunc("GET /api/v1/ws", a.handleWS)
 	return a.withLogging(mux)
 }
 
@@ -214,14 +217,9 @@ func (a *API) auth(next func(http.ResponseWriter, *http.Request, *auth.Claims), 
 		allowed[r] = true
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		h := r.Header.Get("Authorization")
-		if !strings.HasPrefix(h, "Bearer ") {
-			writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Token ausente.")
-			return
-		}
-		claims, err := a.room.ParseToken(strings.TrimPrefix(h, "Bearer "))
+		claims, err := a.claimsFromRequest(r)
 		if err != nil {
-			writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Token inválido.")
+			writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Token ausente ou inválido.")
 			return
 		}
 		if !allowed[claims.Role] {
@@ -230,6 +228,33 @@ func (a *API) auth(next func(http.ResponseWriter, *http.Request, *auth.Claims), 
 		}
 		next(w, r, claims)
 	}
+}
+
+func (a *API) claimsFromRequest(r *http.Request) (*auth.Claims, error) {
+	h := r.Header.Get("Authorization")
+	tok := ""
+	if strings.HasPrefix(h, "Bearer ") {
+		tok = strings.TrimPrefix(h, "Bearer ")
+	} else {
+		tok = r.URL.Query().Get("token")
+	}
+	if tok == "" {
+		return nil, errors.New("missing token")
+	}
+	return a.room.ParseToken(tok)
+}
+
+func (a *API) handleWS(w http.ResponseWriter, r *http.Request) {
+	claims, err := a.claimsFromRequest(r)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Token ausente ou inválido.")
+		return
+	}
+	if a.hub == nil {
+		writeError(w, http.StatusServiceUnavailable, "NOT_READY", "WS indisponível.")
+		return
+	}
+	a.hub.ServeHTTP(w, r, claims)
 }
 
 func (a *API) writeDomainError(w http.ResponseWriter, err error) {
