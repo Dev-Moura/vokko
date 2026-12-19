@@ -3,9 +3,16 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
+
+	"github.com/Dev-Moura/vokko/server/internal/auth"
+	"github.com/Dev-Moura/vokko/server/internal/room"
+	"github.com/Dev-Moura/vokko/server/internal/store"
+	"github.com/google/uuid"
 )
 
 type ReadinessChecker interface {
@@ -15,10 +22,11 @@ type ReadinessChecker interface {
 type API struct {
 	log   *slog.Logger
 	ready ReadinessChecker
+	room  *room.Service
 }
 
-func New(log *slog.Logger, ready ReadinessChecker) *API {
-	return &API{log: log, ready: ready}
+func New(log *slog.Logger, ready ReadinessChecker, roomSvc *room.Service) *API {
+	return &API{log: log, ready: ready, room: roomSvc}
 }
 
 func (a *API) Routes() http.Handler {
@@ -26,6 +34,13 @@ func (a *API) Routes() http.Handler {
 	mux.HandleFunc("GET /healthz", a.handleHealthz)
 	mux.HandleFunc("GET /readyz", a.handleReadyz)
 	mux.HandleFunc("GET /api/v1/health", a.handleHealthz)
+	mux.HandleFunc("POST /api/v1/auth/host", a.handleAuthHost)
+	mux.HandleFunc("POST /api/v1/room/join", a.handleJoin)
+	mux.HandleFunc("GET /api/v1/room/requests", a.auth(a.handleListRequests, auth.RoleHost))
+	mux.HandleFunc("POST /api/v1/room/requests/{id}/approve", a.auth(a.handleApprove, auth.RoleHost))
+	mux.HandleFunc("POST /api/v1/room/requests/{id}/deny", a.auth(a.handleDeny, auth.RoleHost))
+	mux.HandleFunc("POST /api/v1/room/invites", a.auth(a.handleCreateInvite, auth.RoleHost))
+	mux.HandleFunc("GET /api/v1/room", a.auth(a.handleRoomState, auth.RoleHost, auth.RoleParticipant, auth.RolePending))
 	return a.withLogging(mux)
 }
 
@@ -59,18 +74,192 @@ func (a *API) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, statusResponse{Status: "ready"})
 }
 
+func (a *API) handleAuthHost(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		RoomName      string `json:"room_name"`
+		HostPassword  string `json:"host_password"`
+		DisplayName   string `json:"display_name"`
+		ClientVersion string `json:"client_version"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "JSON inválido.")
+		return
+	}
+	res, err := a.room.AuthenticateHost(r.Context(), req.RoomName, req.HostPassword, req.DisplayName, req.ClientVersion)
+	if err != nil {
+		a.writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (a *API) handleJoin(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		RoomName      string `json:"room_name"`
+		RoomPassword  string `json:"room_password"`
+		DisplayName   string `json:"display_name"`
+		InviteCode    string `json:"invite_code"`
+		ClientVersion string `json:"client_version"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "JSON inválido.")
+		return
+	}
+	res, err := a.room.Join(r.Context(), req.RoomName, req.RoomPassword, req.DisplayName, req.InviteCode, req.ClientVersion)
+	if err != nil {
+		a.writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (a *API) handleListRequests(w http.ResponseWriter, r *http.Request, _ *auth.Claims) {
+	items, err := a.room.Store().ListPendingJoinRequests(r.Context(), a.room.Config().RoomName)
+	if err != nil {
+		a.log.Error("list requests", "err", err)
+		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Erro interno.")
+		return
+	}
+	type item struct {
+		JoinRequestID string    `json:"join_request_id"`
+		DisplayName   string    `json:"display_name"`
+		RequestedAt   time.Time `json:"requested_at"`
+		Status        string    `json:"status"`
+		InviteUsed    bool      `json:"invite_used"`
+	}
+	out := make([]item, 0, len(items))
+	for _, jr := range items {
+		out = append(out, item{JoinRequestID: jr.JoinRequestID.String(), DisplayName: jr.DisplayName, RequestedAt: jr.RequestedAt, Status: jr.Status, InviteUsed: jr.InviteID != nil})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"requests": out})
+}
+
+func (a *API) handleApprove(w http.ResponseWriter, r *http.Request, claims *auth.Claims) {
+	hostID, err := uuid.Parse(claims.Subject)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Token inválido.")
+		return
+	}
+	reqID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "ID inválido.")
+		return
+	}
+	jr, err := a.room.Approve(r.Context(), hostID, reqID)
+	if err != nil {
+		a.writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"join_request_id": jr.JoinRequestID, "status": jr.Status, "participant_session_id": jr.SessionID})
+}
+
+func (a *API) handleDeny(w http.ResponseWriter, r *http.Request, claims *auth.Claims) {
+	hostID, err := uuid.Parse(claims.Subject)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Token inválido.")
+		return
+	}
+	reqID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "ID inválido.")
+		return
+	}
+	jr, err := a.room.Deny(r.Context(), hostID, reqID)
+	if err != nil {
+		a.writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"join_request_id": jr.JoinRequestID, "status": jr.Status})
+}
+
+func (a *API) handleCreateInvite(w http.ResponseWriter, r *http.Request, claims *auth.Claims) {
+	hostID, err := uuid.Parse(claims.Subject)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Token inválido.")
+		return
+	}
+	var req struct {
+		ExpiresInSeconds int    `json:"expires_in_seconds"`
+		MaxUses          int    `json:"max_uses"`
+		Note             string `json:"note"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	out, err := a.room.CreateInvite(r.Context(), hostID, req.MaxUses, req.ExpiresInSeconds, req.Note)
+	if err != nil {
+		a.writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, out)
+}
+
+func (a *API) handleRoomState(w http.ResponseWriter, r *http.Request, claims *auth.Claims) {
+	info := a.room.RoomInfo()
+	if claims.Role == auth.RolePending {
+		writeJSON(w, http.StatusOK, map[string]any{"room": map[string]any{"name": info.Name, "max_participants": info.MaxParticipants}})
+		return
+	}
+	// MVP: contagem ativa via DB; lista detalhada fica para WS/estado em memória (próximo PR).
+	count, err := a.room.Store().CountActiveParticipants(r.Context(), info.Name)
+	if err != nil {
+		a.log.Error("room state", "err", err)
+		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Erro interno.")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"room": map[string]any{"name": info.Name, "max_participants": info.MaxParticipants, "participant_count": count}})
+}
+
+func (a *API) auth(next func(http.ResponseWriter, *http.Request, *auth.Claims), roles ...auth.Role) http.HandlerFunc {
+	allowed := map[auth.Role]bool{}
+	for _, r := range roles {
+		allowed[r] = true
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		h := r.Header.Get("Authorization")
+		if !strings.HasPrefix(h, "Bearer ") {
+			writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Token ausente.")
+			return
+		}
+		claims, err := a.room.ParseToken(strings.TrimPrefix(h, "Bearer "))
+		if err != nil {
+			writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Token inválido.")
+			return
+		}
+		if !allowed[claims.Role] {
+			writeError(w, http.StatusForbidden, "FORBIDDEN", "Sem permissão.")
+			return
+		}
+		next(w, r, claims)
+	}
+}
+
+func (a *API) writeDomainError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, room.ErrInvalidCredentials):
+		writeError(w, http.StatusUnauthorized, "INVALID_CREDENTIALS", "Credenciais inválidas.")
+	case errors.Is(err, room.ErrRoomFull):
+		writeError(w, http.StatusConflict, "ROOM_FULL", "A sala atingiu o limite de participantes.")
+	case errors.Is(err, room.ErrNameInUse):
+		writeError(w, http.StatusConflict, "NAME_IN_USE", "Nome já em uso na sala.")
+	case errors.Is(err, room.ErrInviteInvalid):
+		writeError(w, http.StatusGone, "GONE", "Convite inválido ou expirado.")
+	case errors.Is(err, room.ErrNotFound), errors.Is(err, store.ErrNotFound):
+		writeError(w, http.StatusNotFound, "NOT_FOUND", "Recurso não encontrado.")
+	default:
+		if err != nil && err.Error() == "request not pending" {
+			writeError(w, http.StatusConflict, "CONFLICT", "Pedido não está pendente.")
+			return
+		}
+		a.log.Error("erro interno", "err", err)
+		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Erro interno.")
+	}
+}
+
 func (a *API) withLogging(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(sw, r)
-		a.log.Info("http",
-			"method", r.Method,
-			"path", r.URL.Path,
-			"status", sw.status,
-			"dur_ms", time.Since(start).Milliseconds(),
-			"remote", r.RemoteAddr,
-		)
+		a.log.Info("http", "method", r.Method, "path", r.URL.Path, "status", sw.status, "dur_ms", time.Since(start).Milliseconds(), "remote", r.RemoteAddr)
 	})
 }
 
