@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Dev-Moura/vokko/server/internal/auth"
@@ -20,30 +21,88 @@ type ReadinessChecker interface {
 	Ping(ctx context.Context) error
 }
 
+// rateLimiter controla o número de requisições por IP dentro de uma janela de tempo.
+type rateLimiter struct {
+	mu      sync.Mutex
+	lastReq map[string]time.Time
+	counts  map[string]int
+	limit   int
+	period  time.Duration
+}
+
+// newRateLimiter cria um novo limiter com o limite e período definidos.
+func newRateLimiter(limit int, period time.Duration) *rateLimiter {
+	return &rateLimiter{
+		lastReq: make(map[string]time.Time),
+		counts:  make(map[string]int),
+		limit:   limit,
+		period:  period,
+}
+}
+
+// checkRateLimit verifica se o IP ainda pode fazer requisições.
+func (rl *rateLimiter) checkRateLimit(ip string) bool {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	now := time.Now()
+	// Reset window if needed
+	last, ok := rl.lastReq[ip]
+	if !ok || now.Sub(last) > rl.period {
+		rl.lastReq[ip] = now
+		rl.counts[ip] = 0
+	}
+	rl.counts[ip]++
+	if rl.counts[ip] > rl.limit {
+		return false
+	}
+	return true
+}
+
+// withRateLimit é um middleware que verifica o rate limit do IP remetente.
+func withRateLimit(lim *rateLimiter, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ip := strings.TrimSpace(r.RemoteAddr)
+		if !lim.checkRateLimit(ip) {
+			http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
+			return
+		}
+		next(w, r)
+	}
+}
+
 type API struct {
-	log   *slog.Logger
-	ready ReadinessChecker
-	room  *room.Service
-	hub   *ws.Hub
+	log       *slog.Logger
+	ready     ReadinessChecker
+	room      *room.Service
+	hub       *ws.Hub
+	rateLimiter *rateLimiter
 }
 
 func New(log *slog.Logger, ready ReadinessChecker, roomSvc *room.Service, hub *ws.Hub) *API {
-	return &API{log: log, ready: ready, room: roomSvc, hub: hub}
+	return &API{log: log, ready: ready, room: roomSvc, hub: hub, rateLimiter: newRateLimiter(60, 60*time.Minute)}
 }
+
+// rateLimitHandler retorna um http.HandlerFunc que aplica rate limiting ao handler recebido.
+func (a *API) rateLimitHandler(next http.HandlerFunc) http.HandlerFunc {
+	return withRateLimit(a.rateLimiter, next)
+}
+
+
 
 func (a *API) Routes() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", a.handleHealthz)
-	mux.HandleFunc("GET /readyz", a.handleReadyz)
-	mux.HandleFunc("GET /api/v1/health", a.handleHealthz)
-	mux.HandleFunc("POST /api/v1/auth/host", a.handleAuthHost)
-	mux.HandleFunc("POST /api/v1/room/join", a.handleJoin)
-	mux.HandleFunc("GET /api/v1/room/requests", a.auth(a.handleListRequests, auth.RoleHost))
-	mux.HandleFunc("POST /api/v1/room/requests/{id}/approve", a.auth(a.handleApprove, auth.RoleHost))
-	mux.HandleFunc("POST /api/v1/room/requests/{id}/deny", a.auth(a.handleDeny, auth.RoleHost))
-	mux.HandleFunc("POST /api/v1/room/invites", a.auth(a.handleCreateInvite, auth.RoleHost))
-	mux.HandleFunc("GET /api/v1/room", a.auth(a.handleRoomState, auth.RoleHost, auth.RoleParticipant, auth.RolePending))
-	mux.HandleFunc("GET /api/v1/ws", a.handleWS)
+mux.HandleFunc("GET /healthz", a.rateLimitHandler(a.handleHealthz))
+mux.HandleFunc("GET /readyz", a.rateLimitHandler(a.handleReadyz))
+mux.HandleFunc("GET /api/v1/health", a.rateLimitHandler(a.handleHealthz))
+mux.HandleFunc("POST /api/v1/auth/host", a.rateLimitHandler(a.handleAuthHost))
+mux.HandleFunc("POST /api/v1/room/join", a.rateLimitHandler(a.handleJoin))
+mux.HandleFunc("GET /api/v1/room/requests", a.rateLimitHandler(a.auth(a.handleListRequests, auth.RoleHost)))
+mux.HandleFunc("POST /api/v1/room/requests/{id}/approve", a.rateLimitHandler(a.auth(a.handleApprove, auth.RoleHost)))
+mux.HandleFunc("POST /api/v1/room/requests/{id}/deny", a.rateLimitHandler(a.auth(a.handleDeny, auth.RoleHost)))
+mux.HandleFunc("POST /api/v1/room/invites", a.rateLimitHandler(a.auth(a.handleCreateInvite, auth.RoleHost)))
+mux.HandleFunc("GET /api/v1/room", a.rateLimitHandler(a.auth(a.handleRoomState, auth.RoleHost, auth.RoleParticipant, auth.RolePending)))
+mux.HandleFunc("GET /api/v1/ws", a.rateLimitHandler(a.handleWS))
+mux.HandleFunc("POST /api/v1/session/leave", a.rateLimitHandler(a.handleLeave))
 	return a.withLogging(mux)
 }
 
@@ -60,6 +119,20 @@ type errorEnvelope struct {
 
 func (a *API) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, statusResponse{Status: "ok"})
+}
+
+func (a *API) handleLeave(w http.ResponseWriter, r *http.Request) {
+	sessionIDStr := r.URL.Query().Get("session_id")
+	sid, err := uuid.Parse(sessionIDStr)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_SESSION", "ID de sessão inválido.")
+		return
+	}
+	if err := a.room.Store().RevokeSession(r.Context(), sid); err != nil {
+		a.writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "revogado"})
 }
 
 func (a *API) handleReadyz(w http.ResponseWriter, r *http.Request) {
