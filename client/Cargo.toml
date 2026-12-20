@@ -6,12 +6,18 @@ license = "MIT"
 description = "Vokko GTK4 desktop client"
 
 [features]
-default = ["gui"]
+default = ["gui", "voice"]
 gui = ["dep:gtk4"]
+voice = ["dep:dtls", "dep:webrtc-util"]
+audio = ["voice", "dep:cpal", "dep:nnnoiseless", "dep:opus"]
 
 [dependencies]
+cpal = { version = "0.18.2", optional = true }
+dtls = { version = "0.17.4", optional = true }
 futures-util = "0.3.34"
 gtk4 = { version = "0.10", package = "gtk4", optional = true }
+nnnoiseless = { version = "0.5.2", default-features = false, optional = true }
+opus = { version = "0.4.0", optional = true }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 rustls = "0.23.49"
 rustls-pemfile = "2.2.0"
@@ -21,7 +27,9 @@ thiserror = "2.0.21"
 tokio = { version = "1.54.2", default-features = false, features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
 url = "2.5.9"
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
 webpki-roots = "1.0.12"
+webrtc-util = { version = "0.17.4", default-features = false, features = ["conn"], optional = true }
 
 [[bin]]
 name = "vokko-client"

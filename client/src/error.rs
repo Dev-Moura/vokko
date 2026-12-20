@@ -14,6 +14,10 @@ pub enum ClientError {
     Tls(String),
     #[error("WebSocket falhou: {0}")]
     WebSocket(#[from] tokio_tungstenite::tungstenite::Error),
+    #[error("voz: {0}")]
+    Voice(String),
+    #[error("áudio: {0}")]
+    Audio(String),
     #[error("API {status}: {code} - {message}")]
     Api {
         status: u16,
