@@ -61,7 +61,7 @@ func (rl *rateLimiter) checkRateLimit(ip string) bool {
 // withRateLimit é um middleware que verifica o rate limit do IP remetente.
 func withRateLimit(lim *rateLimiter, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ip := strings.TrimSpace(r.RemoteAddr)
+		ip := strings.Split(r.RemoteAddr, ":")[0]
 		if !lim.checkRateLimit(ip) {
 			http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
 			return
@@ -79,7 +79,7 @@ type API struct {
 }
 
 func New(log *slog.Logger, ready ReadinessChecker, roomSvc *room.Service, hub *ws.Hub) *API {
-	return &API{log: log, ready: ready, room: roomSvc, hub: hub, rateLimiter: newRateLimiter(60, 60*time.Minute)}
+	return &API{log: log, ready: ready, room: roomSvc, hub: hub, rateLimiter: newRateLimiter(60, time.Minute)}
 }
 
 // rateLimitHandler retorna um http.HandlerFunc que aplica rate limiting ao handler recebido.
