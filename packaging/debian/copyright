@@ -1,0 +1,15 @@
+Format: http://www.debian.org/doc/packaging-manuals/copyright-format/1.0
+
+Source: https://github.com/vokko/vokko
+License: MIT
+Copyright: 2024 Vokko Project
+
+This package is free software: you can redistribute it and/or modify
+it under the terms of the MIT License.
+
+.
+
+This package was built from source code available at
+https://github.com/vokko/vokko.
+The original source was built with:
+  cargo build --features "gui voice audio" --bin vokko-client

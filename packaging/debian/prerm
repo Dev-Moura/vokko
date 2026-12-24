@@ -1,0 +1,17 @@
+#!/bin/sh
+# prerm script for vokko-client
+set -e
+
+# Clean up desktop entry on removal
+DESKTOP_FILE="/usr/share/applications/vokko-client.desktop"
+if [ -f "$DESKTOP_FILE" ]; then
+    rm -f "$DESKTOP_FILE"
+fi
+
+# Clean up polkit rule
+POLKIT_RULE="/usr/share/polkit-1/actions/org.vokko.policy"
+if [ -f "$POLKIT_RULE" ]; then
+    rm -f "$POLKIT_RULE"
+fi
+
+exit 0

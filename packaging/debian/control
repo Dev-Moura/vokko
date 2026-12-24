@@ -1,0 +1,10 @@
+Package: vokko-client
+Version: 0.1.0
+Section: utils
+Priority: optional
+Architecture: amd64
+Depends: libgtk-4-1, libasound2, libssl3, libadwaita-1-0, libjavascriptcoregtk-6-0, libcurl4
+Maintainer: Vokko Project
+Description: Vokko GTK4 desktop client - Self-hosted voice chat application
+ Vokko is a self-hosted voice chat client built with Rust and GTK4.
+ This package provides the compiled vokko-client binary and required runtime dependencies.

@@ -1,0 +1,11 @@
+#!/bin/sh
+# postrm script for vokko-client
+set -e
+
+# Remove user data directory (optional - could preserve user data)
+# rm -rf /var/lib/vokko-client
+
+# Remove config directory (optional - could preserve configuration)
+# rm -rf /etc/vokko-client
+
+exit 0

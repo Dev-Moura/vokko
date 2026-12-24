@@ -1,0 +1,69 @@
+#!/bin/sh
+# postinst script for vokko-client
+set -e
+
+# Ensure data directory exists
+INSTALL_DIR="/usr/lib/vokko-client"
+mkdir -p "$INSTALL_DIR"
+
+# Copy the binary if not already present (for reinstall scenarios)
+if [ -f "/usr/bin/vokko-client" ]; then
+    rm /usr/bin/vokko-client
+fi
+ln -sf /usr/bin/vokko-client /usr/local/bin/vokko-client
+
+# Create data directory with proper permissions
+mkdir -p "$INSTALL_DIR"
+chmod 755 "$INSTALL_DIR"
+
+# Create config directory
+mkdir -p /etc/vokko-client
+chmod 755 /etc/vokko-client
+
+# Create local data directory for user
+mkdir -p /var/lib/vokko-client
+chmod 755 /var/lib/vokko-client
+
+# Set up desktop entry if not present
+DESKTOP_FILE="/usr/share/applications/vokko-client.desktop"
+if [ ! -f "$DESKTOP_FILE" ]; then
+    cat > "$DESKTOP_FILE" << 'DESKTOP_EOF'
+[Desktop Entry]
+Name=Vokko
+Comment=Self-hosted voice chat application
+Exec=vokko-client
+Icon=vokko-client
+Type=Application
+Categories=Network;InstantMessaging;
+DESKTOP_EOF
+    chmod 644 "$DESKTOP_FILE"
+fi
+
+# Set up polkit rule if available
+if command -v pkexec >/dev/null 2>&1; then
+    POLKIT_RULE="/usr/share/polkit-1/actions/org.vokko.policy"
+    if [ ! -f "$POLKIT_RULE" ]; then
+        mkdir -p /usr/share/polkit-1/actions
+        # Basic rule allowing user to connect - can be customized
+        cat > "$POLKIT_RULE" << 'POLICY_EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyfile PUBLIC "-//freedesktop//DTD PolicyFile 2.0//EN"
+ "http://www.freedesktop.org/standards/policyfile-2.0.dtd">
+<policyfile>
+  <type>-basic</type>
+  <id>org.vokko.client</id>
+  <requirements>
+    <deny>user</deny>
+  </requirements>
+  <actions>
+    <action id="org.vokko.client.connect">
+      <description>Vokko Connect</description>
+      <description xml:lang="pt_BR">Conectar no Vokko</description>
+    </action>
+  </actions>
+</policyfile>
+POLICY_EOF
+    fi
+fi
+
+echo "vokko-client installation complete."
