@@ -1,15 +1,15 @@
 # Histórico da Sessão — Vokko
 
 > Documento de continuidade para novas sessões. Resume o estado atual do repositório, entregas concluídas, alterações pendentes e próximos passos sem precisar reler todo o projeto.
-> Última atualização: `2026-12-19` · Branch atual: `feat/client-voice-audio` · Base `main`: `908f158`
+> Última atualização: `2026-12-24` · Branch atual: `chore/p0-14-smoke-hardening` · Base `main`: `de7a1b7`
 
 ## 1. Visão rápida do estado
 
-- **Repo**: `/home/michael/sala` (`https://github.com/Dev-Moura/vokko`)
+- **Repo**: `/home/michael/PycharmProjects/vokko` (`https://github.com/Dev-Moura/vokko`)
 - **Stack**: Servidor Go (`8443` HTTPS/WSS, `8444` UDP/DTLS) + PostgreSQL + Cliente Rust/GTK4 (`cpal`, `opus`, `nnnoiseless`, `dtls`)
 - **Toolchains locais**: Rust em `/home/michael/.cargo/bin`; Go em `/home/michael/.local/tools/go/bin/go`
 - **Git flow**: nada direto na `main`; branch por entrega, commits com gitmoji e PR para revisão.
-- **PRs já integrados na `main`** (nenhum PR aberto no momento):
+- **PRs já integrados na `main`**:
   - `#1` `936b893` — `docs/fase-0-planejamento` (ADRs `0001`–`0004`, `docs/plano-execucao.md`, rename para Vokko)
   - `#2` `0a4e905` — `feat/server-bootstrap` (servidor Go, config, auth, migrations/store bootstrap)
   - `#3` `c736579` — `feat/db-schema` (`server/migrations/0001_init.{up,down}.sql`)
@@ -19,8 +19,10 @@
   - `#8` `ec95727` — `sync/admission-ws-to-main` (sincroniza admissão da sala + WS na `main`)
   - `#9` `a75d790` — `feat/voice-relay` (`server/internal/voice/{protocol,server}.go` + testes)
   - `#10` `908f158` — `feat/client-api-ws` (integração REST/WS + correção de compilação GTK4)
+  - `#11` `eedab84` — `feat/client-voice-audio` (voz DTLS + pipeline de áudio no cliente)
+  - `#12` `de7a1b7` — `feat/client-voice-audio` (rate limiter no servidor HTTP)
 
-> Observação: a branch de voz/áudio atual (`feat/client-voice-audio`) nasceu de `main` (`908f158`), então o próximo PR vai **direto para `main`**.
+> **PR aberto**: `#13` (`chore/p0-14-smoke-hardening`) — redação de logs sensíveis, infraestrutura Docker/smoke tests, empacotamento e documentação; aguardando revisão, sem merge.
 
 ## 2. Estrutura atual relevante (arquivos existentes)
 
@@ -96,11 +98,19 @@ Deps reais instaladas e confirmadas (`alsa 1.2.15.3`, `cmake 4.2.3`); stubs temp
   - `server/internal/httpapi/api.go` emite WS `join.approved` com `join_request_id`, `status`, `voice` (sem `session_id`); o cliente guarda `session_id` de `JoinResponse`/`HostAuthResponse`.
   - Servidor DTLS reescreve `sender_id` no relay.
 - **Empacotamento futuro**:
-  - `.deb` deve declarar dependências de runtime (`libgtk-4-1`, `libasound2`, etc.).
+   - `.deb` deve declarar dependências de runtime (`libgtk-4-1`, `libasound2t64`, etc.).
   - MSI deve embutir DLLs do GTK4/runtime.
 
 ## 6. Próximos passos (em ordem)
 
-1. Revisar `git diff` / `git status` na branch `feat/client-voice-audio`, commitar com gitmoji, fazer push e abrir PR direto para `main` (aguardando autorização).
-2. Testes end-to-end (servidor Go + cliente GTK4 com áudio/DTLS real).
-3. Empacotamento `.deb` (Ubuntu) e MSI (Windows).
+1. Revisar e aprovar/rejeitar o PR `#13` (não fundir automaticamente).
+2. Completar pendências de P0-15 (`Retry-After`, janela deslizante, `/metrics`) e P0-17 (hook `post-commit` versionado).
+3. Testes end-to-end de GUI/áudio/DTLS real e geração/validação final dos pacotes `.deb` e MSI.
+
+## Últimas alterações
+
+### Commit 34b61a83 — 2026-12-24 17:45:43
+**Autor**: Michael.Ubuntu
+**Mensagem**: :package: adiciona empacotamento deb/msi e atualiza documentação
+**Arquivos modificados**: 12 arquivos
+

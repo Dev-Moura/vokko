@@ -70,7 +70,17 @@ cd server
 export PATH="/home/michael/.local/tools/go/bin:$PATH"
 go run ./cmd/server/main.go -c config/example.json
 
-# 3. Verificar o servidor está rodando em http://localhost:8443 e ws://localhost:8443/ws
+# 3. Verificar o servidor está rodando em https://localhost:8443/healthz e wss://localhost:8443/api/v1/ws
+```
+
+### Docker + smoke tests (P0-14)
+
+```bash
+# Gera certificados dev em .dev-certs/, sobe PostgreSQL + migrate + servidor e executa 9 testes E2E
+bash scripts/smoke-test.sh
+
+# Imagem do cliente GTK4/Rust (build multi-stage, sem binário pré-compilado)
+docker build -t vokko-client-image -f client/Dockerfile client/
 ```
 
 ### Cliente
@@ -86,7 +96,7 @@ cargo run --features "gui voice audio" --bin vokko-client
 
 ```bash
 # Testar endpoint leave
-curl -X POST "http://localhost:8443/api/v1/session/leave?session_id=$(uuidgen)"
+curl -k -X POST "https://localhost:8443/api/v1/session/leave?session_id=<session_id>"
 
 # O rate limiter permite 60 requisições por minuto por IP.
 # Após o limite, o servidor retornará 429 Too Many Requests.

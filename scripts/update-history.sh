@@ -11,15 +11,14 @@ if [ -z "$(git -C "$GIT_DIR" log --oneline -1 2>/dev/null)" ]; then
 fi
 
 # Obter informações do último commit
-LAST_COMMIT=$(git -C "$GIT_DIR" log -1 --format="%H %s %an %ad" --date=short)
-if [ -z "$LAST_COMMIT" ]; then
+COMMIT_HASH=$(git -C "$GIT_DIR" log -1 --format="%H")
+if [ -z "$COMMIT_HASH" ]; then
     exit 0
 fi
 
-COMMIT_HASH=$(echo "$LAST_COMMIT" | awk '{print $1}')
-COMMIT_MSG=$(echo "$LAST_COMMIT" | sed '1d' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
-COMMIT_AUTHOR=$(echo "$LAST_COMMIT" | awk '{print $3}')
-COMMIT_DATE=$(echo "$LAST_COMMIT" | awk '{print $4}')
+COMMIT_MSG=$(git -C "$GIT_DIR" log -1 --format="%s")
+COMMIT_AUTHOR=$(git -C "$GIT_DIR" log -1 --format="%an")
+COMMIT_DATE=$(git -C "$GIT_DIR" log -1 --format="%ad" --date=short)
 COMMIT_SHORT="${COMMIT_HASH:0:8}"
 
 # Determinar PR/Feature referenciada no commit
