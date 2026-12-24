@@ -37,7 +37,7 @@ func newRateLimiter(limit int, period time.Duration) *rateLimiter {
 		counts:  make(map[string]int),
 		limit:   limit,
 		period:  period,
-}
+	}
 }
 
 // checkRateLimit verifica se o IP ainda pode fazer requisições.
@@ -71,10 +71,10 @@ func withRateLimit(lim *rateLimiter, next http.HandlerFunc) http.HandlerFunc {
 }
 
 type API struct {
-	log       *slog.Logger
-	ready     ReadinessChecker
-	room      *room.Service
-	hub       *ws.Hub
+	log         *slog.Logger
+	ready       ReadinessChecker
+	room        *room.Service
+	hub         *ws.Hub
 	rateLimiter *rateLimiter
 }
 
@@ -87,22 +87,20 @@ func (a *API) rateLimitHandler(next http.HandlerFunc) http.HandlerFunc {
 	return withRateLimit(a.rateLimiter, next)
 }
 
-
-
 func (a *API) Routes() http.Handler {
 	mux := http.NewServeMux()
-mux.HandleFunc("GET /healthz", a.rateLimitHandler(a.handleHealthz))
-mux.HandleFunc("GET /readyz", a.rateLimitHandler(a.handleReadyz))
-mux.HandleFunc("GET /api/v1/health", a.rateLimitHandler(a.handleHealthz))
-mux.HandleFunc("POST /api/v1/auth/host", a.rateLimitHandler(a.handleAuthHost))
-mux.HandleFunc("POST /api/v1/room/join", a.rateLimitHandler(a.handleJoin))
-mux.HandleFunc("GET /api/v1/room/requests", a.rateLimitHandler(a.auth(a.handleListRequests, auth.RoleHost)))
-mux.HandleFunc("POST /api/v1/room/requests/{id}/approve", a.rateLimitHandler(a.auth(a.handleApprove, auth.RoleHost)))
-mux.HandleFunc("POST /api/v1/room/requests/{id}/deny", a.rateLimitHandler(a.auth(a.handleDeny, auth.RoleHost)))
-mux.HandleFunc("POST /api/v1/room/invites", a.rateLimitHandler(a.auth(a.handleCreateInvite, auth.RoleHost)))
-mux.HandleFunc("GET /api/v1/room", a.rateLimitHandler(a.auth(a.handleRoomState, auth.RoleHost, auth.RoleParticipant, auth.RolePending)))
-mux.HandleFunc("GET /api/v1/ws", a.rateLimitHandler(a.handleWS))
-mux.HandleFunc("POST /api/v1/session/leave", a.rateLimitHandler(a.handleLeave))
+	mux.HandleFunc("GET /healthz", a.rateLimitHandler(a.handleHealthz))
+	mux.HandleFunc("GET /readyz", a.rateLimitHandler(a.handleReadyz))
+	mux.HandleFunc("GET /api/v1/health", a.rateLimitHandler(a.handleHealthz))
+	mux.HandleFunc("POST /api/v1/auth/host", a.rateLimitHandler(a.handleAuthHost))
+	mux.HandleFunc("POST /api/v1/room/join", a.rateLimitHandler(a.handleJoin))
+	mux.HandleFunc("GET /api/v1/room/requests", a.rateLimitHandler(a.auth(a.handleListRequests, auth.RoleHost)))
+	mux.HandleFunc("POST /api/v1/room/requests/{id}/approve", a.rateLimitHandler(a.auth(a.handleApprove, auth.RoleHost)))
+	mux.HandleFunc("POST /api/v1/room/requests/{id}/deny", a.rateLimitHandler(a.auth(a.handleDeny, auth.RoleHost)))
+	mux.HandleFunc("POST /api/v1/room/invites", a.rateLimitHandler(a.auth(a.handleCreateInvite, auth.RoleHost)))
+	mux.HandleFunc("GET /api/v1/room", a.rateLimitHandler(a.auth(a.handleRoomState, auth.RoleHost, auth.RoleParticipant, auth.RolePending)))
+	mux.HandleFunc("GET /api/v1/ws", a.rateLimitHandler(a.handleWS))
+	mux.HandleFunc("POST /api/v1/session/leave", a.rateLimitHandler(a.handleLeave))
 	return a.withLogging(mux)
 }
 
@@ -386,4 +384,63 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 	env.Error.Code = code
 	env.Error.Message = message
 	writeJSON(w, status, env)
+}
+
+// RedactSlog remove campos sensíveis de um registro slog.
+func RedactSlog(logger *slog.Logger, keys ...string) *slog.Logger {
+	keysMap := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		keysMap[k] = true
+	}
+	return slog.New(&RedactHandler{handler: logger.Handler(), keys: keysMap})
+}
+
+type RedactHandler struct {
+	handler slog.Handler
+	keys    map[string]bool
+}
+
+func (h *RedactHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	return h.handler.Enabled(ctx, level)
+}
+
+func (h *RedactHandler) Handle(ctx context.Context, r slog.Record) error {
+	newR := slog.NewRecord(r.Time, r.Level, r.Message, r.PC)
+	r.Attrs(func(attr slog.Attr) bool {
+		if filtered := h.filterAttr(attr); filtered.Key != "" {
+			newR.AddAttrs(filtered)
+		}
+		return true
+	})
+	return h.handler.Handle(ctx, newR)
+}
+
+func (h *RedactHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	filtered := make([]slog.Attr, 0, len(attrs))
+	for _, attr := range attrs {
+		if a := h.filterAttr(attr); a.Key != "" {
+			filtered = append(filtered, a)
+		}
+	}
+	return &RedactHandler{handler: h.handler.WithAttrs(filtered), keys: h.keys}
+}
+
+func (h *RedactHandler) WithGroup(name string) slog.Handler {
+	return &RedactHandler{handler: h.handler.WithGroup(name), keys: h.keys}
+}
+
+func (h *RedactHandler) filterAttr(attr slog.Attr) slog.Attr {
+	if h.keys[attr.Key] {
+		return slog.Attr{}
+	}
+	if attr.Value.Kind() == slog.KindGroup {
+		attrs := make([]slog.Attr, 0, len(attr.Value.Group()))
+		for _, child := range attr.Value.Group() {
+			if a := h.filterAttr(child); a.Key != "" {
+				attrs = append(attrs, a)
+			}
+		}
+		return slog.Attr{Key: attr.Key, Value: slog.GroupValue(attrs...)}
+	}
+	return attr
 }
