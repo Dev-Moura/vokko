@@ -29,3 +29,6 @@ Thumbs.db
 /packaging/out/
 *.deb
 *.msi
+/vokko-client
+/vokko-client-debug
+/client/vokko-client

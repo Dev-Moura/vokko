@@ -1,0 +1,37 @@
+version: "3.9"
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: sala
+      POSTGRES_USER: sala
+      POSTGRES_PASSWORD: sala
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+
+  server:
+    build: ./server
+    depends_on:
+      - db
+    environment:
+      DATABASE_URL: postgres://sala:sala@db:5432/sala?sslmode=disable
+      ROOM_NAME: sala
+      ROOM_PASSWORD: roompass
+      HOST_PASSWORD: hostpass
+      JWT_SECRET: super-secret-jwt-min-32-characters-long
+      TLS_CERT_FILE: /certs/dev-cert.pem
+      TLS_KEY_FILE: /certs/dev-key.pem
+      LISTEN_ADDR: 0.0.0.0:8443
+      VOICE_UDP_PORT: 8444
+      MAX_PARTICIPANTS: "10"
+    ports:
+      - "8443:8443"
+      - "8444:8444"
+    volumes:
+      - ./certs:/certs:ro
+
+volumes:
+  postgres_data:
