@@ -12,9 +12,11 @@
 - Limitação: E2E de GUI/áudio/DTLS real não coberto pelo smoke headless
 
 ## 2. P0-15: Rate limiter best practices
-### Status: PARCIALMENTE CONCLUIDO
-- `server/internal/httpapi/api.go`: limite fixo de 60 req/min por IP, resposta `429 Too Many Requests`
-- Pendente: header `Retry-After`, janela deslizante e `/metrics` (Prometheus), conforme descrição original
+### Status: CONCLUÍDO
+- `server/internal/httpapi/api.go`: rate limit por IP com janela deslizante de 60 req/min
+- Resposta `429` com envelope de erro (`RATE_LIMITED`) e header `Retry-After`
+- Endpoint `/metrics` (texto Prometheus) com contadores `allowed/rejected`, clientes ativos, janela e limite
+- Testes unitários cobrindo janela deslizante, `Retry-After` e métricas
 
 ## 3. P0-16: Real packages .deb and MSI
 ### Status: CONCLUÍDO
@@ -30,4 +32,4 @@
 - `docs/HISTORICO-SESSAO.md` atualizado manualmente; não é atualizado automaticamente a cada commit
 
 ## Estado Final
-P0-14 concluído e verificado; P0-15 e P0-17 parcialmente concluídos (pendências listadas acima); P0-16 possui scripts e documentação, sem geração/validação final de pacotes `.deb`/MSI neste ambiente.
+P0-14 e P0-15 concluídos e verificados; P0-17 parcialmente concluído (hook automático pendente); P0-16 possui scripts e documentação, sem geração/validação final de pacotes `.deb`/MSI neste ambiente.

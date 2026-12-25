@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Dev-Moura/vokko/server/internal/auth"
@@ -21,53 +25,106 @@ type ReadinessChecker interface {
 	Ping(ctx context.Context) error
 }
 
-// rateLimiter controla o número de requisições por IP dentro de uma janela de tempo.
+// rateLimiter aplica janela deslizante por IP e expõe contadores para /metrics.
 type rateLimiter struct {
-	mu      sync.Mutex
-	lastReq map[string]time.Time
-	counts  map[string]int
-	limit   int
-	period  time.Duration
+	mu       sync.Mutex
+	requests map[string][]time.Time
+	limit    int
+	window   time.Duration
+	allowed  atomic.Uint64
+	rejected atomic.Uint64
 }
 
-// newRateLimiter cria um novo limiter com o limite e período definidos.
-func newRateLimiter(limit int, period time.Duration) *rateLimiter {
-	return &rateLimiter{
-		lastReq: make(map[string]time.Time),
-		counts:  make(map[string]int),
-		limit:   limit,
-		period:  period,
-	}
+func newRateLimiter(limit int, window time.Duration) *rateLimiter {
+	return &rateLimiter{requests: make(map[string][]time.Time), limit: limit, window: window}
 }
 
-// checkRateLimit verifica se o IP ainda pode fazer requisições.
-func (rl *rateLimiter) checkRateLimit(ip string) bool {
+func (rl *rateLimiter) check(ip string, now time.Time) (bool, int) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
-	now := time.Now()
-	// Reset window if needed
-	last, ok := rl.lastReq[ip]
-	if !ok || now.Sub(last) > rl.period {
-		rl.lastReq[ip] = now
-		rl.counts[ip] = 0
+
+	cutoff := now.Add(-rl.window)
+	if len(rl.requests) > 256 {
+		for k, v := range rl.requests {
+			if k == ip {
+				continue
+			}
+			n := 0
+			for _, ts := range v {
+				if ts.After(cutoff) {
+					v[n] = ts
+					n++
+				}
+			}
+			if n == 0 {
+				delete(rl.requests, k)
+			} else {
+				rl.requests[k] = v[:n]
+			}
+		}
 	}
-	rl.counts[ip]++
-	if rl.counts[ip] > rl.limit {
-		return false
+
+	times := rl.requests[ip]
+	kept := times[:0]
+	for _, ts := range times {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
 	}
-	return true
+	if len(kept) == 0 {
+		delete(rl.requests, ip)
+	} else {
+		rl.requests[ip] = kept
+	}
+	if len(kept) >= rl.limit {
+		rl.rejected.Add(1)
+		retryAfter := int(rl.window.Seconds())
+		if len(kept) > 0 {
+			oldest := kept[0]
+			wait := rl.window - now.Sub(oldest)
+			if wait > 0 {
+				retryAfter = int((wait + time.Second - 1) / time.Second)
+			}
+		}
+		if retryAfter < 1 {
+			retryAfter = 1
+		}
+		return false, retryAfter
+	}
+	rl.requests[ip] = append(kept, now)
+	rl.allowed.Add(1)
+	return true, 0
 }
 
-// withRateLimit é um middleware que verifica o rate limit do IP remetente.
+func (rl *rateLimiter) snapshot() (allowed, rejected uint64, activeClients int) {
+	rl.mu.Lock()
+	activeClients = len(rl.requests)
+	rl.mu.Unlock()
+	return rl.allowed.Load(), rl.rejected.Load(), activeClients
+}
+
 func withRateLimit(lim *rateLimiter, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ip := strings.Split(r.RemoteAddr, ":")[0]
-		if !lim.checkRateLimit(ip) {
-			http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
+		ip := clientIP(r)
+		ok, retryAfter := lim.check(ip, time.Now())
+		if !ok {
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+			writeError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Muitas requisições. Tente novamente em instantes.")
 			return
 		}
 		next(w, r)
 	}
+}
+
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil && host != "" {
+		return host
+	}
+	if r.RemoteAddr != "" {
+		return r.RemoteAddr
+	}
+	return "unknown"
 }
 
 type API struct {
@@ -92,6 +149,7 @@ func (a *API) Routes() http.Handler {
 	mux.HandleFunc("GET /healthz", a.rateLimitHandler(a.handleHealthz))
 	mux.HandleFunc("GET /readyz", a.rateLimitHandler(a.handleReadyz))
 	mux.HandleFunc("GET /api/v1/health", a.rateLimitHandler(a.handleHealthz))
+	mux.HandleFunc("GET /metrics", a.rateLimitHandler(a.handleMetrics))
 	mux.HandleFunc("POST /api/v1/auth/host", a.rateLimitHandler(a.handleAuthHost))
 	mux.HandleFunc("POST /api/v1/room/join", a.rateLimitHandler(a.handleJoin))
 	mux.HandleFunc("GET /api/v1/room/requests", a.rateLimitHandler(a.auth(a.handleListRequests, auth.RoleHost)))
@@ -117,6 +175,27 @@ type errorEnvelope struct {
 
 func (a *API) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, statusResponse{Status: "ok"})
+}
+
+func (a *API) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	allowed, rejected, activeClients := a.rateLimiter.snapshot()
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	lines := []string{
+		"# HELP vokko_http_rate_limit_requests_total Requests evaluated by the in-memory HTTP rate limiter.",
+		"# TYPE vokko_http_rate_limit_requests_total counter",
+		fmt.Sprintf("vokko_http_rate_limit_requests_total{result=\"allowed\"} %d", allowed),
+		fmt.Sprintf("vokko_http_rate_limit_requests_total{result=\"rejected\"} %d", rejected),
+		"# HELP vokko_http_rate_limit_active_clients Number of client IPs currently tracked by the rate limiter.",
+		"# TYPE vokko_http_rate_limit_active_clients gauge",
+		fmt.Sprintf("vokko_http_rate_limit_active_clients %d", activeClients),
+		"# HELP vokko_http_rate_limit_window_seconds Rate limiter sliding window size in seconds.",
+		"# TYPE vokko_http_rate_limit_window_seconds gauge",
+		fmt.Sprintf("vokko_http_rate_limit_window_seconds %d", int(a.rateLimiter.window.Seconds())),
+		"# HELP vokko_http_rate_limit_limit Requests allowed per IP within the sliding window.",
+		"# TYPE vokko_http_rate_limit_limit gauge",
+		fmt.Sprintf("vokko_http_rate_limit_limit %d", a.rateLimiter.limit),
+	}
+	_, _ = fmt.Fprintln(w, strings.Join(lines, "\n"))
 }
 
 func (a *API) handleLeave(w http.ResponseWriter, r *http.Request) {
