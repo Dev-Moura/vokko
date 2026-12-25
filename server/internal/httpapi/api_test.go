@@ -1,11 +1,13 @@
 package httpapi
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -52,6 +54,30 @@ func TestReadyz_OK(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d", rec.Code)
 	}
+}
+
+func TestStatusWriter_ImplementsHijacker(t *testing.T) {
+	var hijacked bool
+	base := &hijackRecorder{hijacked: &hijacked}
+	sw := &statusWriter{ResponseWriter: base, status: http.StatusOK}
+	var h http.Hijacker = sw
+	_, _, err := h.Hijack()
+	if err != nil {
+		t.Fatalf("Hijack: %v", err)
+	}
+	if !hijacked {
+		t.Fatal("Hijack não delegou ao ResponseWriter")
+	}
+}
+
+type hijackRecorder struct {
+	*httptest.ResponseRecorder
+	hijacked *bool
+}
+
+func (h *hijackRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	*h.hijacked = true
+	return nil, nil, nil
 }
 
 func TestRedactSlog(t *testing.T) {

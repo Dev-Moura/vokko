@@ -22,15 +22,8 @@ cleanup() {
 trap cleanup EXIT
 
 generate_dev_certs() {
-    if [ ! -f "$CERTS_DIR/dev-cert.pem" ] || [ ! -f "$CERTS_DIR/dev-key.pem" ]; then
-        mkdir -p "$CERTS_DIR"
-        openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
-            -keyout "$CERTS_DIR/dev-key.pem" \
-            -out "$CERTS_DIR/dev-cert.pem" \
-            -subj "/CN=localhost" \
-            -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" >/dev/null 2>&1
-        echo "OK: Certificados dev gerados em $CERTS_DIR"
-    fi
+    bash "$PROJECT_DIR/scripts/generate-dev-certs.sh"
+    echo "OK: Certificados dev em $CERTS_DIR"
 }
 
 wait_for_server() {

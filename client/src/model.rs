@@ -14,10 +14,16 @@ pub struct ClientConfig {
 
 impl ClientConfig {
     pub fn new(server_url: impl Into<String>) -> Self {
+        let ca_cert_file = std::env::var_os("VOKKO_CA_CERT_FILE")
+            .map(PathBuf::from)
+            .filter(|path| !path.as_os_str().is_empty());
+        let danger_accept_invalid_certs = std::env::var("VOKKO_DANGER_ACCEPT_INVALID_CERTS")
+            .map(|value| matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+            .unwrap_or(false);
         Self {
             server_url: server_url.into(),
-            ca_cert_file: None,
-            danger_accept_invalid_certs: false,
+            ca_cert_file,
+            danger_accept_invalid_certs,
             timeout_seconds: 10,
         }
     }
@@ -138,4 +144,22 @@ pub struct ApiErrorBody {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ApiErrorEnvelope {
     pub error: ApiErrorBody,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ClientConfig;
+
+    #[test]
+    fn client_config_reads_ca_env() {
+        std::env::set_var("VOKKO_CA_CERT_FILE", "/tmp/vokko-test-ca.pem");
+        std::env::set_var("VOKKO_DANGER_ACCEPT_INVALID_CERTS", "1");
+        let config = ClientConfig::new("localhost:8443");
+        std::env::remove_var("VOKKO_CA_CERT_FILE");
+        std::env::remove_var("VOKKO_DANGER_ACCEPT_INVALID_CERTS");
+
+        assert_eq!(config.server_url, "localhost:8443");
+        assert_eq!(config.ca_cert_file, Some("/tmp/vokko-test-ca.pem".into()));
+        assert!(config.danger_accept_invalid_certs);
+    }
 }
