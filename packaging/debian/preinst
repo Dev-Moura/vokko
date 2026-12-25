@@ -1,0 +1,8 @@
+#!/bin/sh
+# preinst script for vokko-client
+set -e
+
+# No special pre-installation steps needed
+# The binary will be copied during the build process
+
+exit 0

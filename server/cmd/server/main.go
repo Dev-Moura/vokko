@@ -19,7 +19,7 @@ import (
 )
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logger := newLogger(slog.LevelInfo)
 	slog.SetDefault(logger)
 
 	if err := run(logger); err != nil {
@@ -28,14 +28,18 @@ func main() {
 	}
 }
 
+func newLogger(level slog.Level) *slog.Logger {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
+	return httpapi.RedactSlog(logger, "password", "token", "session_id")
+}
+
 func run(logger *slog.Logger) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return err
 	}
 
-	level := parseLevel(cfg.LogLevel)
-	logger = slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
+	logger = newLogger(parseLevel(cfg.LogLevel))
 	slog.SetDefault(logger)
 
 	db, err := store.Open(cfg.DatabaseURL)

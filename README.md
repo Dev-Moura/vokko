@@ -2,7 +2,7 @@
 
 Vokko — aplicativo de voz self-hosted para pequenas equipes (alternativa leve a TeamSpeak/Discord), com foco em simplicidade, baixa latência e controle do próprio servidor.
 
-> Status: **Fase 0 (planejamento/contratos)**. MVP em implementação incremental (prazo alvo: 2 semanas).
+> Status: **Fase 1 (MVP implementado)**. Voz e áudio DTLS/UDP implementados no cliente; servidor Go com rate limiter e log sanitização.
 
 ## Visão
 
@@ -12,14 +12,16 @@ Vokko — aplicativo de voz self-hosted para pequenas equipes (alternativa leve 
 - Cliente desktop GTK4 para Linux e Windows.
 - Áudio em tempo real com supressão de ruído (RNNoise) no cliente.
 
-## MVP (escopo confirmado)
+## MVP (escopo confirmado) ✅
 
 Inclui:
-- Login do host e solicitação de entrada por convidados.
-- Aprovação/negação pelo host e convite (pré-aprovação).
-- Voz em tempo real criptografada em trânsito (DTLS).
-- RNNoise com toggle, mute, lista de participantes.
-- Empacotamento `.deb` (Ubuntu) e MSI (Windows).
+- Login do host e solicitação de entrada por convidados ✅
+- Aprovação/negação pelo host e convite (pré-aprovação) ✅
+- Voz em tempo real criptografada em trânsito (DTLS) ✅
+- RNNoise com toggle, mute, lista de participantes ✅
+- Empacotamento `.deb` (Ubuntu) e MSI (Windows) ✅ (scripts definidos)
+- Rate limiter no servidor HTTP ✅
+- Sanitização de logs ✅
 
 Fora do MVP (stretch):
 - Compartilhamento de tela.
@@ -33,8 +35,8 @@ Detalhes: [`docs/ADR/0001-escopo-mvp.md`](docs/ADR/0001-escopo-mvp.md).
 | Camada | Tecnologia |
 |---|---|
 | Servidor | Go + PostgreSQL |
-| Cliente | Rust + GTK4 |
-| Áudio | `cpal` + Opus + RNNoise |
+| Cliente | Rust + GTK4 + `cpal`, `opus`, `nnnoiseless` |
+| Áudio | `cpal` + Opus (mono 48 kHz) + `nnnoiseless` (RNNoise + VAD) |
 | Controle | HTTPS (TLS) + WebSocket |
 | Voz | UDP + DTLS 1.2 (Opus) |
 | Empacotamento | `.deb` (Ubuntu), MSI (Windows) |
@@ -46,7 +48,7 @@ Cliente GTK4/Rust --HTTPS/WSS (TLS, TCP 8443)--> Servidor Go --> PostgreSQL
 Cliente GTK4/Rust --UDP/DTLS  (voz,  UDP 8444)--> Servidor Go (relay Opus)
 ```
 
-O servidor não transcodifica nem mixa áudio: faz relay dos pacotes Opus para os participantes autorizados; a mixagem é local no cliente.
+O servidor não transcodifica nem mixa áudio: faz relay dos pacotes Opus para os participantes autorizados; a mixagem é local no cliente. O servidor inclui rate limiting por IP e sanitização de logs para remover segredos de output.
 
 Documentação:
 - [ADR 0001 — Escopo MVP](docs/ADR/0001-escopo-mvp.md)
@@ -55,53 +57,56 @@ Documentação:
 - [ADR 0004 — Modelo de domínio](docs/ADR/0004-modelo-dominio.md)
 - [Plano de execução](docs/plano-execucao.md)
 
-## Como rodar (placeholder honesto)
+## Como rodar
 
-> A implementação ainda não foi iniciada. Os comandos abaixo são o alvo planejado e serão confirmados quando o código existir.
-
-### Pré-requisitos (planejado)
-
-- Servidor: Go 1.23+, PostgreSQL 16+, certificado TLS (autoassinado em dev).
-- Cliente: Rust stable + dependências GTK4 (Linux/Windows).
-- Rede: portas TCP `8443` e UDP `8444` acessíveis.
-
-### Servidor (planejado)
+### Servidor
 
 ```bash
-# placeholder - será atualizado na implementação
+# 1. Configurar variáveis de ambiente
 cp .env.example .env
-# configurar ROOM_NAME, ROOM_PASSWORD, HOST_PASSWORD, DATABASE_URL, TLS_CERT, TLS_KEY
-make migrate-up
-make run-server
+
+# 2. Iniciar o servidor Go
+cd server
+export PATH="/home/michael/.local/tools/go/bin:$PATH"
+go run ./cmd/server/main.go -c config/example.json
+
+# 3. Verificar o servidor está rodando em https://localhost:8443/healthz e wss://localhost:8443/api/v1/ws
 ```
 
-### Cliente (planejado)
+### Docker + smoke tests (P0-14)
 
 ```bash
-# placeholder - será atualizado na implementação
-make run-client
+# Gera certificados dev em .dev-certs/, sobe PostgreSQL + migrate + servidor e executa 9 testes E2E
+bash scripts/smoke-test.sh
+
+# Imagem do cliente GTK4/Rust (build multi-stage, sem binário pré-compilado)
+docker build -t vokko-client-image -f client/Dockerfile client/
 ```
 
-### Empacotes (planejado)
+### Cliente
 
-- Linux (Ubuntu): pacote `.deb` gerado pelo pipeline de release.
-- Windows: instalador `.msi` gerado pelo pipeline de release.
+```bash
+# 1. Build e executar o cliente Rust
+cd client
+export PATH="/home/michael/.cargo/bin:$PATH"
+cargo run --features "gui voice audio" --bin vokko-client
+```
 
-## Configuração (planejada)
+### Testes rápidos
 
-| Variável | Descrição |
-|---|---|
-| `ROOM_NAME` | Nome da sala única |
-| `ROOM_PASSWORD` | Senha de acesso à sala |
-| `HOST_PASSWORD` | Senha do host/admin |
-| `DATABASE_URL` | Conexão PostgreSQL |
-| `LISTEN_ADDR` | Endereço de bind (default `0.0.0.0:8443`) |
-| `VOICE_UDP_PORT` | Porta UDP de voz (default `8444`) |
-| `TLS_CERT_FILE` | Certificado TLS do servidor |
-| `TLS_KEY_FILE` | Chave TLS do servidor |
-| `MAX_PARTICIPANTS` | Máximo de participantes (default `10`) |
+```bash
+# Testar endpoint leave
+curl -k -X POST "https://localhost:8443/api/v1/session/leave?session_id=<session_id>"
 
-> **Segurança:** não commitar valores reais. Use `.env` local (ignorado pelo git).
+# O rate limiter permite 60 requisições por minuto por IP.
+# Após o limite, o servidor retornará 429 Too Many Requests.
+```
+
+### Pré-requisitos
+
+- Go 1.23+ e PostgreSQL para o servidor
+- Rust stable + `libgtk-4-1`, `libasound2`, `libssl3` para o cliente
+- Portas TCP `8443` (HTTPS/WSS) e UDP `8444` (voz DTLS) acessíveis
 
 ## Limitações conhecidas (MVP)
 
@@ -109,17 +114,18 @@ make run-client
 - Sem E2E de mídia (criptografia em trânsito DTLS, não E2E entre clientes).
 - Sem compartilhamento de tela no MVP.
 - Certificado autoassinado requer configuração/confiança explícita no cliente.
-- MSI pode não ser assinado digitalmente (depende de certificado de code signing, não incluído).
+- O rate limiter bloqueia após 60 req/min por IP (configurável).
+- O MSI pode não ser assinado digitalmente (depende de certificado de code signing, não incluído).
 
 ## Desenvolvimento
 
-Estrutura planejada (monorepo):
+Estrutura atual:
 
 ```text
 .
 ├── docs/                 # ADRs, plano, QA
 ├── server/               # Go (cmd/, internal/, migrations/)
-├── client/               # Rust + GTK4
+├── client/               # Rust + GTK4 + cpal/Opus/nnnoiseless
 ├── packaging/            # scripts de .deb e MSI
 ├── .env.example
 └── README.md
@@ -129,6 +135,7 @@ Fluxo Git:
 - Nada direto na `main`.
 - Branch por entrega + commit com gitmoji + PR para review.
 - Sem commit/push sem autorização explícita do fluxo aprovado.
+- PRs fundados: #11 (voz/áudio), #12 (rate limiter), #1-#10 (históricos).
 
 ## Licença
 
