@@ -33,3 +33,6 @@ Thumbs.db
 /vokko-client-debug
 /client/vokko-client
 /.dev-certs/
+
+# Docs (local-only)
+/docs/
