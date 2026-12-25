@@ -1,18 +1,14 @@
 #!/usr/bin/make
-# rules file for vokko-client Debian packaging
-# Build the Rust binary first, then create the .deb package
-
 PACKAGE = vokko-client
 VERSION = 0.1.0
 
 %:
 	dh $@
 
-# Override dh_auto_build to build the Rust binary first
 override_dh_auto_build:
-	cargo build --features "gui voice audio" --bin vokko-client
+	cd client && PATH="$(HOME)/.cargo/bin:$$PATH" cargo build --release --features "gui voice audio" --bin vokko-client
 
-# Override dh_auto_install to install the binary and files
 override_dh_auto_install:
-	mkdir -p debian/vokko-client/usr/bin
-	cp target/release/vokko-client debian/vokko-client/usr/bin/
+	mkdir -p debian/vokko-client/usr/bin debian/vokko-client/usr/share/applications
+	install -m 0755 client/target/release/vokko-client debian/vokko-client/usr/bin/vokko-client
+	install -m 0644 packaging/debian/vokko-client.desktop debian/vokko-client/usr/share/applications/vokko-client.desktop

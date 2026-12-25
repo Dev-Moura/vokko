@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Vokko
+Comment=Self-hosted voice chat
+Exec=vokko-client
+Terminal=false
+Type=Application
+Categories=AudioVideo;
