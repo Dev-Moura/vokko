@@ -1,7 +1,7 @@
 # Histórico da Sessão — Vokko
 
 > Documento de continuidade para novas sessões. Resume o estado atual do repositório, entregas concluídas, alterações pendentes e próximos passos sem precisar reler todo o projeto.
-> Última atualização: `2026-12-24` · Branch atual: `chore/p0-14-smoke-hardening` · Base `main`: `de7a1b7`
+> Última atualização: `2026-12-24` · Branch atual: `docs/historico-pos-pr13` · Base `main`: `7063737`
 
 ## 1. Visão rápida do estado
 
@@ -21,8 +21,9 @@
   - `#10` `908f158` — `feat/client-api-ws` (integração REST/WS + correção de compilação GTK4)
   - `#11` `eedab84` — `feat/client-voice-audio` (voz DTLS + pipeline de áudio no cliente)
   - `#12` `de7a1b7` — `feat/client-voice-audio` (rate limiter no servidor HTTP)
+  - `#13` `7063737` — `chore/p0-14-smoke-hardening` (redação de logs, Docker/smoke P0-14, empacotamento P0-16, rate limit P0-15 com janela deslizante/Retry-After/`/metrics`)
 
-> **PR aberto**: `#13` (`chore/p0-14-smoke-hardening`) — redação de logs sensíveis, infraestrutura Docker/smoke tests, empacotamento e documentação; aguardando revisão, sem merge.
+> **PRs abertos**: nenhum no momento.
 
 ## 2. Estrutura atual relevante (arquivos existentes)
 
@@ -42,40 +43,16 @@
   - `client/src/{lib,main,api,ws,model,tls,error}.rs`
   - Novos (não commitados): `client/src/{voice_proto,voice,audio}.rs`
 
-## 3. Alterações não commitadas na branch `feat/client-voice-audio`
+## 3. Estado das entregas recentes (P0-14 a P0-17)
 
-### Arquivos modificados
-- `client/Cargo.toml`
-  - Features atualizadas: `default = ["gui", "voice"]`, `gui = ["dep:gtk4"]`, `voice = ["dep:dtls", "dep:webrtc-util"]`, `audio = ["voice", "dep:cpal", "dep:nnnoiseless", "dep:opus"]`.
-  - Dependências adicionadas: `cpal 0.18.2`, `dtls 0.17.4`, `nnnoiseless 0.5.2` (`default-features = false`), `opus 0.4.0`, `webrtc-util 0.17.4` (`default-features = false`, `features = ["conn"]`) — todas opcionais.
-  - `uuid = { version = "1.29.3", features = ["v4", "serde"] }` (não opcional).
-- `client/Cargo.lock` — atualizado pelas dependências acima.
-- `client/src/error.rs` — adicionadas variantes `ClientError::Voice(String)` e `ClientError::Audio(String)`.
-- `client/src/lib.rs` — expõe `pub mod voice_proto`, `#[cfg(feature = "voice")] pub mod voice` e `#[cfg(feature = "audio")] pub mod audio`.
-- `client/src/main.rs` — reescrito para integrar sessão REST/WS + voz DTLS + controles de UI:
-  - Runtime Tokio global via `OnceLock<Runtime>`.
-  - Canal de UI usando `tokio::sync::mpsc::unbounded_channel::<UiEvent>()` + `glib::spawn_future_local` (porque `glib` 0.21.5 removeu `glib::Sender`/`MainContext::channel`).
-  - `spawn_ws_loop`, `spawn_voice`, `stop_session`, `handle_ws_event`, `render_participants`.
-  - Corrigidos erros de borrow/move (`E0382`, `E0596`) clonando widgets GTK antes dos closures (`mute_connect`, `noise_connect`, `connect_leave`, `mute_leave`, `noise_leave`), `mut stop_rx`, `session.clone().spawn_keepalive()`, e `_token`.
-  - Corrigido warning Clippy `large_enum_variant` usando `UiEvent::Connected(Box<ConnectResult>)`.
+- **P0-14 (concluído)**: Docker (`server/Dockerfile`, `client/Dockerfile`, `docker-compose.yml`) e `scripts/smoke-test.sh` (9/9 E2E REST) com healthcheck do PostgreSQL, `migrate` one-shot e variáveis obrigatórias. E2E GUI/áudio/DTLS real ainda pendente.
+- **P0-15 (concluído)**: rate limit por IP com janela deslizante (60 req/min), `429 RATE_LIMITED` + `Retry-After`, endpoint `/metrics` Prometheus em texto e testes unitários (`server/internal/httpapi`).
+- **P0-16 (parcial)**: scripts `.deb` (`packaging/debian/*`) e abordagem MSI (`packaging/msi_approach.md`) presentes; falta gerar/validar pacotes finais.
+- **P0-17 (parcial)**: `scripts/update-history.sh` corrigido (caminho dinâmico/parsing) e `core.hooksPath=scripts/` configurado localmente; falta hook `post-commit` versionado para atualização automática.
 
-### Arquivos novos (untracked)
-- `client/src/voice_proto.rs`
-  - Espelha `server/internal/voice/protocol.go`: `VERSION=0x01`, `HEADER_SIZE=34`, `MAX_PACKET=1500`, `MAX_AUTH=512`, tipos `PKT_AUDIO=0x01`, `PKT_KEEPALIVE=0x02`, `PKT_AUTH=0x03`, `PKT_AUTH_OK=0x04`, `PKT_AUTH_ERR=0x05`.
-  - `Packet`, `ProtoError` (inclui `PacketType`, `AuthRejected(String)`, `MissingAuth`), `parse`, `marshal`, `marshal_auth`, `parse_auth_payload`, `parse_auth_ok`.
-  - Header big-endian: `version[0]`, `kind[1]`, `flags[2..4]`, `sequence[4..8]`, `sender_id[8..24]`, `timestamp[24..32]`, `payload_len[32..34]`.
-  - Inclui testes unitários de roundtrip, pacote curto, shape/campos de auth, erro de auth e tipo desconhecido.
-- `client/src/voice.rs`
-  - `VoiceSessionConfig` e `VoiceSession`: `UdpSocket::bind("0.0.0.0:0")`, `connect`, `DTLSConn::new(..., true, None)`.
-  - `DtlsConfig` com `server_name`, `ExtendedMasterSecretType::Require`, `roots_cas` (`webpki_roots`), CA PEM customizada (`ca_cert_file`) e `insecure_skip_verify` (`danger_accept_invalid_certs`).
-  - Envia `PKT_AUTH` (`token` + `session_id`), valida `PKT_AUTH_OK`/`PKT_AUTH_ERR`, gerencia `keepalive`, `send_audio`, `recv_loop` (envia `Packet` via `mpsc::UnboundedSender<Packet>`), `close`, `id`, `muted` e `noise_suppression`.
-- `client/src/audio.rs`
-  - `AudioEngine` e `AudioEvent::{Speaking(bool), Error(String)}`.
-  - `cpal` entrada/saída com suporte a `F32`, `I16`, `U16`; seleção preferindo `48_000` Hz (fallback `44_100` Hz) + `Resampler` linear.
-  - Opus mono 48 kHz, frames de 20 ms (`960` amostras), `nnnoiseless::DenoiseState` com VAD e toggle de supressão de ruído/mute via `VoiceSession`.
-  - Decoders e resamplers por `Uuid` no playback (ignora `self_id`).
-  - Corrigidos erros de tipo encontrados no typecheck: `build_input_stream`/`build_output_stream` agora recebem `&SupportedStreamConfig` (chamando `.config()` e `.sample_format()`), e `let mut vad: f32 = 0.0;`.
-  - Corrigidos warnings Clippy: `*config` em vez de `config.clone()`, `as_chunks::<DENOISE_FRAME>().0` e `Entry::Vacant` no `HashMap` de decoders.
+### Cliente de voz (base já integrada em PRs #11/#12)
+- `client/src/{voice_proto,voice,audio}.rs`: protocolo UDP/DTLS, sessão de voz e pipeline de áudio (`cpal` + Opus 48 kHz/20 ms + `nnnoiseless`) com mute/supressão e controles na UI GTK4.
+- Validações registradas na sessão de implementação: `cargo fmt --all -- --check`, `cargo test --features "gui voice audio" --lib` (8 passed), `cargo clippy --features "gui voice audio" --bin vokko-client -- -D warnings` e `cargo build --features "gui voice audio" --bin vokko-client` OK.
 
 ## 4. Verificações executadas e resultados
 
@@ -103,9 +80,10 @@ Deps reais instaladas e confirmadas (`alsa 1.2.15.3`, `cmake 4.2.3`); stubs temp
 
 ## 6. Próximos passos (em ordem)
 
-1. Revisar e aprovar/rejeitar o PR `#13` (não fundir automaticamente).
-2. Completar pendências de P0-15 (`Retry-After`, janela deslizante, `/metrics`) e P0-17 (hook `post-commit` versionado).
-3. Testes end-to-end de GUI/áudio/DTLS real e geração/validação final dos pacotes `.deb` e MSI.
+1. **P0-17**: versionar hook `post-commit` em `scripts/` para disparar `scripts/update-history.sh` após commit (validar com `core.hooksPath=scripts/`).
+2. **P0-16**: gerar e validar artefatos `.deb` (Ubuntu) e MSI (Windows), conferindo dependências runtime e instalação/remoção.
+3. **E2E real GUI/áudio/DTLS**: validar 2 clientes GTK4 + servidor (captura/reprodução, DTLS/UDP, aprovação/estado, mute/leave) em ambiente com áudio/dispositivo.
+4. Manter `Herasmos /diff` ao final de cada entrega/commit para registrar resumo técnico no histórico externo.
 
 ## Últimas alterações
 
