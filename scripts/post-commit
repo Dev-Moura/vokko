@@ -1,0 +1,13 @@
+#!/bin/sh
+set -e
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SCRIPT="$ROOT/scripts/update-history.sh"
+
+if [ -x "$SCRIPT" ]; then
+    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE "$SCRIPT" >/dev/null 2>&1 || {
+        echo "post-commit: falha ao atualizar histórico local" >&2
+    }
+fi
+
+exit 0
